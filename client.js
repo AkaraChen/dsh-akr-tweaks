@@ -1,4 +1,8 @@
 const STYLE_ID = 'dsh-akr-tweaks-styles';
+const REACT_GRAB_SCRIPT_ID = 'dsh-akr-tweaks-react-grab-fallback';
+const REACT_GRAB_FALLBACK_SRC = 'akr-tweaks/react-grab.global.js';
+const REACT_GRAB_PLUGIN_NAME = 'dsh-akr-context';
+const OWNED_API_KEY = '__DSH_AKR_REACT_GRAB_API__';
 
 const CSS = `
 /* Compact single-row plugin detail header */
@@ -153,6 +157,191 @@ const CSS = `
 }
 `;
 
+const CSS_MODULE_CLASS_RE = /^[A-Za-z0-9_-]{3,}_([a-zA-Z][a-zA-Z0-9-]*)$/;
+const IGNORED_DATA_ATTRS = new Set(['data-plugin', 'data-slot', 'data-slot-item', 'data-slot-factory']);
+
+function collectDshMetadata(element) {
+  const plugins = [];
+  const slots = [];
+  const domChain = [];
+
+  let current = element;
+  let depth = 0;
+
+  while (current && current.nodeType === 1 && current !== document.body && current !== document.documentElement) {
+    const pluginName = current.getAttribute('data-plugin');
+    if (pluginName && !plugins.includes(pluginName) && plugins.length < 3) {
+      plugins.push(pluginName);
+    }
+
+    const slotName = current.getAttribute('data-slot') || current.getAttribute('data-slot-factory');
+    if (slotName && !slots.includes(slotName) && slots.length < 4) {
+      slots.push(slotName);
+    }
+
+    if (domChain.length < 6) {
+      const classes = Array.from(current.classList || []);
+      const moduleClasses = classes.filter((cls) => CSS_MODULE_CLASS_RE.test(cls));
+      const dataAttrs = [];
+      for (const attr of Array.from(current.attributes || [])) {
+        if (
+          attr.name.startsWith('data-') &&
+          !attr.name.startsWith('data-react-grab') &&
+          !IGNORED_DATA_ATTRS.has(attr.name)
+        ) {
+          dataAttrs.push(attr.value ? `[${attr.name}="${attr.value.slice(0, 32)}"]` : `[${attr.name}]`);
+          if (dataAttrs.length >= 2) break;
+        }
+      }
+
+      if (depth === 0 || moduleClasses.length > 0 || dataAttrs.length > 0) {
+        const tag = current.tagName.toLowerCase();
+        const classPart = (moduleClasses.length > 0 ? moduleClasses : classes)
+          .slice(0, 2)
+          .map((cls) => `.${cls}`)
+          .join('');
+        domChain.unshift(`${tag}${classPart}${dataAttrs.join('')}`);
+      }
+    }
+
+    if (current.id === 'root') break;
+    current = current.parentElement;
+    depth += 1;
+  }
+
+  const lines = [];
+  if (plugins.length > 0) {
+    lines.push(`  dsh-plugin: ${plugins.join(' < ')}`);
+  }
+  if (slots.length > 0) {
+    lines.push(`  dsh-slots: ${slots.join(' < ')}`);
+  }
+  if (domChain.length > 0) {
+    lines.push(`  dsh-dom: ${domChain.join(' > ')}`);
+  }
+  return lines;
+}
+
+function createDshContextPlugin() {
+  return {
+    name: REACT_GRAB_PLUGIN_NAME,
+    hooks: {
+      transformCopyContent(content, elements) {
+        if (!Array.isArray(elements) || elements.length === 0) {
+          return content;
+        }
+
+        if (elements.length === 1) {
+          const extraLines = collectDshMetadata(elements[0]);
+          if (extraLines.length === 0) return content;
+          return `${content}\n${extraLines.join('\n')}`;
+        }
+
+        const sections = [];
+        elements.forEach((el, index) => {
+          const extraLines = collectDshMetadata(el);
+          if (extraLines.length > 0) {
+            sections.push(`[#${index + 1}]\n${extraLines.join('\n')}`);
+          }
+        });
+        if (sections.length === 0) return content;
+        return `${content}\n\n${sections.join('\n')}`;
+      },
+    },
+  };
+}
+
+function mountReactGrab(mod) {
+  const previous = globalThis[OWNED_API_KEY];
+  if (previous && typeof previous.dispose === 'function') {
+    try {
+      previous.dispose();
+    } catch {
+      // Ignore disposal errors from a previous hot reload.
+    }
+    delete globalThis[OWNED_API_KEY];
+  }
+
+  const api = mod.init({
+    telemetry: false,
+    activationMode: 'toggle',
+    allowActivationInsideInput: false,
+    maxContextLines: 6,
+    freezeReactUpdates: false,
+  });
+  api.registerPlugin(createDshContextPlugin());
+  if (typeof mod.setGlobalApi === 'function') {
+    mod.setGlobalApi(api);
+  }
+  globalThis[OWNED_API_KEY] = api;
+  window.dispatchEvent(new CustomEvent('react-grab:init', { detail: api }));
+
+  return () => {
+    try {
+      api.unregisterPlugin(REACT_GRAB_PLUGIN_NAME);
+    } catch {
+      // Ignore cleanup errors if already disposed.
+    }
+    try {
+      api.dispose();
+    } catch {
+      // Ignore cleanup errors if already disposed.
+    }
+    if (globalThis[OWNED_API_KEY] === api) {
+      delete globalThis[OWNED_API_KEY];
+    }
+    if (window.__REACT_GRAB__ === api) {
+      delete window.__REACT_GRAB__;
+    }
+  };
+}
+
+function setupReactGrab() {
+  let disposed = false;
+  let cleanupApi = null;
+  let fallbackScript = null;
+
+  const start = (mod) => {
+    if (disposed || !mod || typeof mod.init !== 'function') return;
+    cleanupApi = mountReactGrab(mod);
+  };
+
+  if (globalThis.__REACT_GRAB_MODULE__) {
+    start(globalThis.__REACT_GRAB_MODULE__);
+  } else {
+    // HMR fallback when the plugin is loaded on an already-open page before refresh.
+    // On the next full page load, index.js injects the bundle in <head> before React boots.
+    globalThis.__REACT_GRAB_DISABLED__ = true;
+    document.getElementById(REACT_GRAB_SCRIPT_ID)?.remove();
+    const script = document.createElement('script');
+    script.id = REACT_GRAB_SCRIPT_ID;
+    script.src = REACT_GRAB_FALLBACK_SRC;
+    script.async = true;
+    script.onload = () => {
+      start(globalThis.__REACT_GRAB_MODULE__);
+    };
+    script.onerror = (err) => {
+      console.error('[dsh-akr-tweaks] Failed to load React Grab bundle:', err);
+    };
+    document.head.appendChild(script);
+    fallbackScript = script;
+  }
+
+  return () => {
+    disposed = true;
+    if (cleanupApi) {
+      cleanupApi();
+      cleanupApi = null;
+    }
+    if (fallbackScript) {
+      fallbackScript.onload = null;
+      fallbackScript.onerror = null;
+      fallbackScript.remove();
+      fallbackScript = null;
+    }
+  };
+}
+
 window.__ModuleLoader__.load({
   id: '@local/dsh-akr-tweaks',
   factory() {
@@ -168,6 +357,8 @@ window.__ModuleLoader__.load({
             style.remove();
           };
         });
+
+        ctx.effect(() => setupReactGrab());
       },
     };
   },

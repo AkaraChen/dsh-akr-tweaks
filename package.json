@@ -20,7 +20,9 @@
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
-    "README.md"
+    "README.md",
+    "vendor/react-grab/index.global.js",
+    "vendor/react-grab/LICENSE"
   ],
   "dsh": {
     "bundle": {

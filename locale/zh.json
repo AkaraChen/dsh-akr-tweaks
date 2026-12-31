@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Akr tweaks",
-    "description": "面向 DeepSeek Harness 的个人自定义插件包：将插件详情页头部调整为单行紧凑布局。"
+    "description": "面向 DeepSeek Harness 的个人自定义插件包：紧凑化插件详情页头部，并内置带 DSH 插件、槽位与 CSS Module 上下文的 React Grab 元素抓取工具。"
   }
 }

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Akr tweaks",
-    "description": "Personal customization bundle for DeepSeek Harness: compacts the plugin detail header into a single horizontal row."
+    "description": "Personal customization bundle for DeepSeek Harness: compacts the plugin detail header and embeds React Grab with DSH plugin, slot, and CSS-module context."
   }
 }
